@@ -402,6 +402,8 @@ td{padding:.6rem .85rem;font-size:.76rem;vertical-align:middle;}
         <button class="btn btn-s" id="pnl-filt-myntra"   onclick="setPnlFilter('myntra')"   style="font-size:.72rem;padding:.35rem .75rem">Myntra</button>
         <button class="btn btn-s" id="pnl-filt-shopify"  onclick="setPnlFilter('shopify')"  style="font-size:.72rem;padding:.35rem .75rem">Shopify</button>
         <button class="btn btn-s" id="pnl-filt-meesho"   onclick="setPnlFilter('meesho')"   style="font-size:.72rem;padding:.35rem .75rem">Meesho</button>
+        <button class="btn btn-s" id="pnl-filt-products" onclick="setPnlFilter('products')" style="font-size:.72rem;padding:.35rem .75rem">📦 Products only</button>
+        <button class="btn btn-s" id="pnl-filt-combo"    onclick="setPnlFilter('combo')"    style="font-size:.72rem;padding:.35rem .75rem">🎁 Combos only</button>
         <div class="t-search"><span class="si">⌕</span><input type="text" id="pnl-search" placeholder="Search..." oninput="renderPnl()"/></div>
         <div style="margin-left:auto;display:flex;gap:.5rem;align-items:center">
           <div style="position:relative;display:inline-block">
@@ -1382,25 +1384,40 @@ function preloadGAPI() {
   });
 }
 
-// ── Redirect-based Google sign-in (no popup) ──
-// The popup flow started failing with "popup_closed" on every PC/browser:
-// Google issued the token but the popup could not hand it back to this page.
-// Redirect flow: the whole page goes to Google and comes back with the token
-// in the URL (#access_token=...). Needs this page's URL listed under
-// "Authorized redirect URIs" on the OAuth client in Google Cloud.
-const OAUTH_STATE_KEY = 'costlink_oauth_state';
-
-function getRedirectUri() {
-  // Always https://ahc-cpu.github.io/costlink/ (strip a trailing index.html)
-  return location.origin + location.pathname.replace(/index\.html$/, '');
-}
-
 function maybeInitGIS() {
   if (!gapiReady) return;
-  gisReady = true;
-  // If we just came back from Google, finish the sign-in
-  if (handleRedirectResult()) return;
-  setLoginStatus('✓ Ready — click Sign in with Google');
+  if (typeof google === 'undefined' || !google.accounts) {
+    setTimeout(maybeInitGIS, 200);
+    return;
+  }
+  try {
+    tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: APP_CONFIG.OAUTH_CLIENT_ID,
+      scope: SCOPES,
+      callback: async (resp) => {
+        if (resp.error) {
+          setLoginStatus('Sign-in failed: ' + resp.error + '. Check your Client ID and try again.', true);
+          setSyncStatus('err', 'Sign-in failed');
+          const btn = document.getElementById('gsi-btn');
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = `<svg viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20H24v8h11.3C33.6 33.1 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3 0 5.7 1.1 7.8 2.9l5.7-5.7C33.9 6.5 29.2 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20c11 0 19.7-7.9 19.7-20 0-1.3-.1-2.7-.1-4z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.5 15.1 18.9 12 24 12c3 0 5.7 1.1 7.8 2.9l5.7-5.7C33.9 6.5 29.2 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-1.9 13.4-5l-6.2-5.2C29.3 35.3 26.8 36 24 36c-5.2 0-9.6-3-11.3-7.3l-6.6 4.8C9.6 39.5 16.3 44 24 44z"/><path fill="#1976D2" d="M43.6 20H24v8h11.3c-.9 2.5-2.6 4.6-4.8 6l6.2 5.2C40.2 35.7 44 30.3 44 24c0-1.3-.1-2.7-.4-4z"/></svg>Sign in with Google`;
+          }
+          return;
+        }
+        isSignedIn = true;
+        setLoginStatus('✓ Signed in! Loading your data…');
+        onSignedIn();
+      }
+    });
+    gisReady = true;
+    setLoginStatus('✓ Ready — click Sign in with Google');
+    // Auto-trigger sign-in if we got here from startSignIn
+    if (_pendingSignIn) { _pendingSignIn = false; startSignIn(); }
+  } catch(e) {
+    console.error('GIS init error:', e);
+    setLoginStatus('Failed to set up Google Sign-In: ' + e.message, true);
+  }
 }
 
 let _pendingSignIn = false;
@@ -1415,76 +1432,28 @@ function setLoginStatus(msg, isErr=false) {
   el.style.color = isErr ? 'var(--red)' : 'var(--ink3)';
 }
 
-function resetSignInBtn() {
-  const btn = document.getElementById('gsi-btn');
-  if (btn) { btn.disabled = false; btn.innerHTML = 'Sign in with Google'; }
-}
-
 function startSignIn() {
   const btn = document.getElementById('gsi-btn');
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span>Redirecting to Google…</span>'; }
-  setLoginStatus('⏳ Taking you to Google sign-in…');
+  setLoginStatus('⏳ Loading Google API…');
 
-  // Random value to confirm the reply really belongs to this sign-in attempt
-  const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
-  try { sessionStorage.setItem(OAUTH_STATE_KEY, state); } catch(e) {}
-
-  const params = new URLSearchParams({
-    client_id:              APP_CONFIG.OAUTH_CLIENT_ID,
-    redirect_uri:           getRedirectUri(),
-    response_type:          'token',
-    scope:                  SCOPES,
-    include_granted_scopes: 'true',
-    prompt:                 'consent',
-    state:                  state,
-  });
-  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + params.toString());
-}
-
-// Returns true if the URL held a Google sign-in reply (success or error)
-function handleRedirectResult() {
-  const hash = location.hash.startsWith('#') ? location.hash.slice(1) : '';
-  if (!hash) return false;
-  const p = new URLSearchParams(hash);
-  if (!p.has('access_token') && !p.has('error')) return false;
-
-  // Remove the token from the address bar and history straight away
-  history.replaceState(null, '', location.pathname + location.search);
-
-  let expected = null;
-  try { expected = sessionStorage.getItem(OAUTH_STATE_KEY); sessionStorage.removeItem(OAUTH_STATE_KEY); } catch(e) {}
-
-  if (p.has('error')) {
-    const err = p.get('error');
-    const msg = err === 'access_denied'
-      ? 'Google sign-in was cancelled (access_denied). Click Sign in to try again.'
-      : 'Google sign-in error: ' + err + '. Click Sign in to try again.';
-    setLoginStatus(msg, true);
-    setSyncStatus('err', 'Sign-in failed');
-    resetSignInBtn();
-    return true;
+  if (!gapiReady || !gisReady || !tokenClient) {
+    if(btn){ btn.disabled=true; btn.innerHTML='<span>Connecting…</span>'; }
+    if (!gapiReady) { _pendingSignIn = true; loadGAPI(); return; }
+    setTimeout(startSignIn, 500);
+    return;
   }
 
-  if (!expected || p.get('state') !== expected) {
-    setLoginStatus('Sign-in reply could not be verified (state mismatch). Click Sign in to try again.', true);
-    setSyncStatus('err', 'Sign-in failed');
-    resetSignInBtn();
-    return true;
+  if(btn){ btn.disabled=true; btn.innerHTML='<span>Opening Google sign-in…</span>'; }
+  setLoginStatus('⏳ Opening Google sign-in popup…');
+  try {
+    tokenClient.requestAccessToken({ prompt: 'consent', include_granted_scopes: true });
+  } catch(e) {
+    setLoginStatus('Error: ' + e.message, true);
+    if(btn){
+      btn.disabled=false;
+      btn.innerHTML=`<svg viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20H24v8h11.3C33.6 33.1 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3 0 5.7 1.1 7.8 2.9l5.7-5.7C33.9 6.5 29.2 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20c11 0 19.7-7.9 19.7-20 0-1.3-.1-2.7-.1-4z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.5 15.1 18.9 12 24 12c3 0 5.7 1.1 7.8 2.9l5.7-5.7C33.9 6.5 29.2 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-1.9 13.4-5l-6.2-5.2C29.3 35.3 26.8 36 24 36c-5.2 0-9.6-3-11.3-7.3l-6.6 4.8C9.6 39.5 16.3 44 24 44z"/><path fill="#1976D2" d="M43.6 20H24v8h11.3c-.9 2.5-2.6 4.6-4.8 6l6.2 5.2C40.2 35.7 44 30.3 44 24c0-1.3-.1-2.7-.4-4z"/></svg>Sign in with Google`;
+    }
   }
-
-  const granted = p.get('scope') || '';
-  if (!granted.includes('https://www.googleapis.com/auth/spreadsheets')) {
-    setLoginStatus('Google Sheets access was not allowed. Click Sign in again and tick the Google Sheets permission.', true);
-    setSyncStatus('err', 'Sign-in failed');
-    resetSignInBtn();
-    return true;
-  }
-
-  gapi.client.setToken({ access_token: p.get('access_token') });
-  isSignedIn = true;
-  setLoginStatus('✓ Signed in! Loading your data…');
-  onSignedIn();
-  return true;
 }
 
 async function onSignedIn() {
@@ -4496,6 +4465,16 @@ function setPnlFilter(f) {
   renderPnl();
 }
 
+// All products shown in P&L: cost-sheet products + combos (combo total cost used as cost)
+function getPnlProducts() {
+  const combos = (DB.combos||[]).map(c => ({
+    id: c.id, name: c.comboName, sku: c.sku||'', category:'Combo',
+    productType:'combo', finalCost: c.totalCost||0, prevFinalCost: null,
+    _isCombo: true, _comboId: c.id
+  }));
+  return [...DB.costSheets, ...combos];
+}
+
 // Get GST % for a cost sheet — manual override > purchase item > fallback 18%
 function getProductGst(sheet, pnlRec) {
   // 1. Manual override set by user — highest priority
@@ -4809,7 +4788,7 @@ function renderPnl() {
   const settings = getPnlSettings();
   const q = (document.getElementById('pnl-search')?.value||'').toLowerCase();
 
-  let rows = DB.costSheets.map(s => {
+  let rows = getPnlProducts().map(s => {
     const pnl  = DB.pnlData.find(p=>p.sheetId===s.id) || {};
     const gst  = getProductGst(s, pnl);
     const amz  = calcAmzPnl(s.finalCost, pnl.amzSellPrice||0, pnl.amzCat||'apparel_baby', settings, gst);
@@ -4833,6 +4812,8 @@ function renderPnl() {
   if (_pnlFilter==='myntra')   rows = rows.filter(r=>r.pnl.mynSellPrice>0);
   if (_pnlFilter==='shopify')  rows = rows.filter(r=>r.pnl.shySellPrice>0);
   if (_pnlFilter==='meesho')   rows = rows.filter(r=>r.pnl.meeSellPrice>0);
+  if (_pnlFilter==='combo')    rows = rows.filter(r=>r.sheet._isCombo);
+  if (_pnlFilter==='products') rows = rows.filter(r=>!r.sheet._isCombo);
 
   rows.sort((a,b)=>{
     const aMin = Math.min(a.amz?.profit??Infinity,a.fc?.profit??Infinity,a.myn?.profit??Infinity,a.shy?.profit??Infinity,a.mee?.profit??Infinity);
@@ -4844,7 +4825,7 @@ function renderPnl() {
   });
 
   // KPIs
-  const all = DB.costSheets.map(s=>{
+  const all = getPnlProducts().map(s=>{
     const p   = DB.pnlData.find(x=>x.sheetId===s.id)||{};
     const gst = getProductGst(s, p);
     return {
@@ -4855,7 +4836,7 @@ function renderPnl() {
       configured: (p.amzSellPrice||p.fcSellPrice||p.mynSellPrice||p.shySellPrice||p.meeSellPrice)>0
     };
   });
-  document.getElementById('pnl-kv-total').textContent       = DB.costSheets.length;
+  document.getElementById('pnl-kv-total').textContent       = getPnlProducts().length;
   document.getElementById('pnl-kv-amz-loss').textContent    = all.filter(r=>r.amz&&r.amz.profit<0).length;
   document.getElementById('pnl-kv-fc-loss').textContent     = all.filter(r=>r.fc&&r.fc.profit<0).length;
   document.getElementById('pnl-kv-myn-loss').textContent    = all.filter(r=>r.myn&&r.myn.profit<0).length;
@@ -4895,7 +4876,7 @@ function renderPnl() {
       const gstPct = gst || 18;
       return `<tr style="border-bottom:1px solid var(--bg2);${rowBg}" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background='${isLoss?'rgba(201,58,26,.03)':''}'" >
         <td class="pnl-sticky pnl-sticky-l" style="padding:.55rem .8rem;">
-          <div style="font-weight:600;font-size:.8rem">${sheet.name}${isLoss?' <span style="font-size:.55rem;color:#c93a1a;font-weight:700">●LOSS</span>':''}${changeBadge}</div>
+          <div style="font-weight:600;font-size:.8rem">${sheet.name}${sheet._isCombo?' <span style="font-size:.55rem;padding:1px 5px;border-radius:3px;font-weight:700;background:rgba(106,27,154,.12);color:#6a1b9a">COMBO</span>':''}${isLoss?' <span style="font-size:.55rem;color:#c93a1a;font-weight:700">●LOSS</span>':''}${changeBadge}</div>
           ${(pnl.sku||sheet.sku)?`<div style="font-size:.62rem;color:var(--blue);font-family:var(--mono)">${pnl.sku||sheet.sku}</div>`:''}
         </td>
         <td data-col="cost"     style="padding:.5rem .6rem;text-align:right;font-weight:600;font-size:.8rem">${fmt(sheet.finalCost)}${priceChanged?`<div style="font-size:.58rem;color:var(--ink3)">was ${fmt(sheet.prevFinalCost)}</div>`:''}</td>
@@ -4932,7 +4913,7 @@ function renderPnl() {
 
 function openPnlModal(sheetId) {
   _pnlEditSheetId = sheetId;
-  const sheet    = DB.costSheets.find(x=>x.id===sheetId);
+  const sheet    = getPnlProducts().find(x=>x.id===sheetId);
   const pnl      = DB.pnlData.find(p=>p.sheetId===sheetId) || {};
   const settings = getPnlSettings();
 
@@ -4998,7 +4979,7 @@ function openPnlModal(sheetId) {
 }
 
 function calcPnlPreview() {
-  const sheet    = _pnlEditSheetId ? DB.costSheets.find(x=>x.id===_pnlEditSheetId) : null;
+  const sheet    = _pnlEditSheetId ? getPnlProducts().find(x=>x.id===_pnlEditSheetId) : null;
   const pnlRec   = _pnlEditSheetId ? (DB.pnlData.find(p=>p.sheetId===_pnlEditSheetId)||{}) : {};
   const cost     = sheet?.finalCost || 0;
   const settings = getPnlSettings();
@@ -5192,7 +5173,7 @@ function exportPnlExcel() {
     'Shopify SP','Shopify Courier (net)','Shopify P/L','Shopify Margin%',
     'Meesho SP','Meesho P/L','Meesho Margin%'];
 
-  const rows = DB.costSheets.map(s => {
+  const rows = getPnlProducts().map(s => {
     const pnl  = DB.pnlData.find(p=>p.sheetId===s.id)||{};
     const gst  = getProductGst(s, pnl);
     const amz  = calcAmzPnl(s.finalCost, pnl.amzSellPrice||0, pnl.amzCat||'apparel_baby', settings, gst);
@@ -5237,7 +5218,7 @@ function downloadPnlTemplate() {
     'Myntra SP','Myntra Category (ACCESSORIES/PERSONAL_CARE/APPAREL/HOME)',
     'Shopify SP',
     'Meesho SP','Meesho Courier','Meesho Other Charges'];
-  const rows = DB.costSheets.map(s => {
+  const rows = getPnlProducts().map(s => {
     const pnl = DB.pnlData.find(p=>p.sheetId===s.id)||{};
     return [s.name, pnl.sku||s.sku||'', pnl.mrp||'', pnl.hsn||'', pnl.gstOverride||'',
       pnl.amzSellPrice||'', pnl.amzCat||'apparel_baby',
@@ -5274,7 +5255,7 @@ function handlePnlImport(input) {
       data.forEach((row, ri) => {
         const name = (row['Product Name']||'').trim();
         if (!name) { skipped++; return; }
-        const sheet = DB.costSheets.find(s=>s.name.toLowerCase()===name.toLowerCase());
+        const sheet = getPnlProducts().find(s=>s.name.toLowerCase()===name.toLowerCase());
         if (!sheet) { skipped++; skipNames.push(name); return; }
 
         _pnlImportRows.push({
@@ -5687,8 +5668,7 @@ function toggleColPicker() {
 //  INIT
 // ══════════════════════════════════════════════════
 window.addEventListener('load', () => {
-  const _sbDate = document.getElementById('sb-date');
-  if (_sbDate) _sbDate.textContent = new Date().toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
+  document.getElementById('sb-date').textContent = new Date().toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
   // Pre-load Google API in background so Sign In button works instantly
   preloadGAPI();
   renderCostingForm();
